@@ -70,7 +70,8 @@ def f1_lap_packet(current_ms=61234, last_ms=83500, s1_ms=28500, s2_ms=30000,
 
 
 def f1_status_packet(fuel=42.5, capacity=110.0, fuel_laps=8.4,
-                     compound=18, age=6, player: int = 0) -> bytes:
+                     compound=18, age=6, player: int = 0,
+                     ers_j=0.0, ers_lap_j=0.0, fia_flag=0) -> bytes:
     buf = bytearray(HEADER_SIZE + CAR_COUNT * CAR_STATUS_SIZE)
     buf[0:HEADER_SIZE] = f1_header(7, player)
     base = HEADER_SIZE + player * CAR_STATUS_SIZE
@@ -79,6 +80,9 @@ def f1_status_packet(fuel=42.5, capacity=110.0, fuel_laps=8.4,
     struct.pack_into("<f", buf, base + 13, fuel_laps)
     buf[base + 25] = compound
     buf[base + 27] = age
+    struct.pack_into("<f", buf, base + 37, ers_j)
+    struct.pack_into("<f", buf, base + 46, ers_lap_j)
+    struct.pack_into("<b", buf, base + 28, fia_flag)
     return bytes(buf)
 
 
@@ -279,6 +283,50 @@ class TestAccAdapter(unittest.TestCase):
         self.assertEqual(adapter.feed(b""), [])
         self.assertEqual(adapter.feed(b"\x03\x04\x05"), [])
         self.assertEqual(adapter.feed(b"\x03" + b"\xff" * 30), [])
+
+
+class TestF1SessionUid(unittest.TestCase):
+    """Regresja: `m_sessionUID` ma 64 bity (naglowek, offset 7).
+
+    Bledny odczyt `<I` przesuwa `m_sessionTime` o 4 bajty i daje smieciowy
+    czas sesji - z tego powstawaly falszywe sesje (u Shina ok. 5000).
+    """
+
+    def test_uid_is_64_bit_and_time_is_aligned(self):
+        adapter = F1UdpAdapter()
+        uid = 0x0123456789ABCDEF
+        packet = bytearray(f1_telemetry_packet())
+        struct.pack_into("<Q", packet, 7, uid)
+        struct.pack_into("<f", packet, 15, 12.5)
+        frames = adapter.feed(bytes(packet))
+        self.assertEqual(adapter.session_uid, uid)
+        self.assertEqual(adapter.session_ids, {uid})
+        self.assertEqual(len(frames), 1)
+        # Czytanie 32-bit daloby tu 0x01234567 jako float albo inny smiec.
+        self.assertAlmostEqual(frames[0].session_time, 12.5, places=3)
+        self.assertEqual(adapter.dropped, 0)
+
+    def test_uids_with_same_low_bits_are_two_sessions(self):
+        adapter = F1UdpAdapter()
+        low = 0x00000000CAFEBABE
+        high = 0xFFFFFFFFCAFEBABE
+        for uid in (low, high):
+            packet = bytearray(f1_telemetry_packet())
+            struct.pack_into("<Q", packet, 7, uid)
+            adapter.feed(bytes(packet))
+        self.assertEqual(adapter.session_uid, high)
+        self.assertEqual(len(adapter.session_ids), 2)
+
+    def test_player_index_other_than_zero_still_reads_lap(self):
+        # Stary kolektor wymagal `pc == 0`. My bierzemy indeks z naglowka.
+        adapter = F1UdpAdapter()
+        adapter.feed(f1_lap_packet(player=7, current_ms=43100, last_ms=85000))
+        frames = adapter.feed(f1_telemetry_packet(player=7, speed=321))
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0].car_index, 7)
+        self.assertEqual(frames[0].current_lap_ms, 43100)
+        self.assertEqual(frames[0].last_lap_ms, 85000)
+        self.assertAlmostEqual(frames[0].speed_kmh, 321.0)
 
 
 class TestRecorder(unittest.TestCase):
