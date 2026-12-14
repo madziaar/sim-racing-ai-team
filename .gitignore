@@ -1,0 +1,20 @@
+# dane z odbiornika
+data/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+
+# inne drzewa w tym samym folderze
+rea-test-app/
+
+# pliki tymczasowe i systemowe
+*.log
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
