@@ -40,6 +40,16 @@ SUPPORTED_FORMATS = (2024,)
 # m_tyresSurfaceTemperature / m_tyresInnerTemperature sa w kolejnosci RL, RR, FL, FR.
 _F1_TO_FL_FR_RL_RR = (2, 3, 0, 1)
 
+# m_weather z pakietu Session (bajt 29) -> nasza skala deszczu 0..1.
+# Enuma gry nie zmieniamy: 3 = lekki deszcz, 4 = ulewa, 5 = burza.
+RAIN_BY_WEATHER = {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.5, 4: 1.0, 5: 1.0}
+
+# Car Status, offset 28: m_vehicleFiaFlags (i8).
+FIA_FLAGS = {-1: None, 0: "none", 1: "green", 2: "blue", 3: "yellow", 4: "red"}
+
+# Session, offset 153: m_safetyCarStatus (u8).
+SAFETY_CAR = {0: None, 1: "sc", 2: "vsc", 3: "sc"}
+
 # m_actualTyreCompound / m_visualTyreCompound (dodatek do specyfikacji).
 TYRE_COMPOUNDS = {
     7: "Inter",
@@ -65,9 +75,13 @@ class F1UdpAdapter:
         self.player_index = 0
         self.packets = 0
         self.dropped = 0
+        # m_sessionUID ma 64 bity (naglowek, offset 7). Czytanie 32 bitow
+        # przesuwa wszystkie dalsze offsety o 4 bajty i tworzy falszywe sesje.
+        self.session_uid: int | None = None
+        self.session_ids: set[int] = set()
         self._lap: tuple | None = None        # (current, last, s1, s2, sector, pos, lapnum, dist)
-        self._status: tuple | None = None     # (fuel, fuel_cap, fuel_laps, compound, age)
-        self._session: tuple | None = None    # (air, track)
+        self._status: tuple | None = None     # (fuel, cap, fuel_laps, compound, age, ers_j, ers_lap_j)
+        self._session: tuple | None = None    # (air, track, rain)
         self._session_time = 0.0
         # Linie sektorów: pakiet Session podaje, gdzie zaczyna sie sektor 2 i 3.
         self.lap_length_m: float | None = None
@@ -84,7 +98,7 @@ class F1UdpAdapter:
             return []
 
         (packet_format, _year, _maj, _min, _pver, packet_id,
-         _uid, session_time, _frame, _oframe, player, _sec) = struct.unpack_from(HEADER_FMT, data, 0)
+         session_uid, session_time, _frame, _oframe, player, _sec) = struct.unpack_from(HEADER_FMT, data, 0)
 
         if packet_format not in SUPPORTED_FORMATS:
             self.dropped += 1
@@ -97,6 +111,8 @@ class F1UdpAdapter:
 
         self.packets += 1
         self.player_index = player
+        self.session_uid = session_uid
+        self.session_ids.add(session_uid)
         self._session_time = session_time
 
         if packet_id == PID_SESSION:
@@ -113,9 +129,13 @@ class F1UdpAdapter:
 
     def _parse_session(self, data: bytes) -> None:
         # Offsety z sesyjnego pakietu: 29 = weather, 30 = track, 31 = air.
+        weather = struct.unpack_from("<B", data, 29)[0]
         track = struct.unpack_from("<b", data, 30)[0]
         air = struct.unpack_from("<b", data, 31)[0]
-        self._session = (float(air), float(track))
+        rain = RAIN_BY_WEATHER.get(weather)
+        # 153 = m_safetyCarStatus: 0 brak, 1 SC, 2 VSC, 3 okrazenie formujace.
+        safety = struct.unpack_from("<B", data, 153)[0]
+        self._session = (float(air), float(track), rain, SAFETY_CAR.get(safety))
         # 33 = dlugosc toru (u16), 745 i 749 = start sektora 2 i 3 (f32, metry).
         if len(data) >= 753:
             self.lap_length_m = float(struct.unpack_from("<H", data, 33)[0])
@@ -165,7 +185,12 @@ class F1UdpAdapter:
         fuel_laps = struct.unpack_from("<f", data, base + 13)[0]
         compound = struct.unpack_from("<B", data, base + 25)[0]
         age = struct.unpack_from("<B", data, base + 27)[0]
-        self._status = (fuel, fuel_cap, fuel_laps, compound, age)
+        # ERS: 37 = m_ersStoreEnergy (f32, J), 46 = m_ersDeployedThisLap (f32, J).
+        ers_j = struct.unpack_from("<f", data, base + 37)[0]
+        ers_lap_j = struct.unpack_from("<f", data, base + 46)[0]
+        fia_flag = struct.unpack_from("<b", data, base + 28)[0]
+        self._status = (fuel, fuel_cap, fuel_laps, compound, age, ers_j,
+                        ers_lap_j, fia_flag)
 
     def _parse_telemetry(self, data: bytes, source: str) -> list[TelemetryFrame]:
         base = HEADER_SIZE + self.player_index * CAR_TELEMETRY_SIZE
@@ -201,6 +226,7 @@ class F1UdpAdapter:
             tyre_temp_c=tyre_temp,
             air_temp_c=self._session[0] if self._session else None,
             track_temp_c=self._session[1] if self._session else None,
+            rain_intensity=self._session[2] if self._session else None,
             best_lap_ms=self._best_lap_ms,
             last_lap_ms=self._last_lap_ms,
             car_index=self.player_index,
@@ -219,11 +245,18 @@ class F1UdpAdapter:
             if current and s1 and s2 and current > s1 + s2:
                 frame.sector3_ms = current - s1 - s2
 
+        if self._session:
+            frame.flag = self._session[3]
+
         if self._status:
-            fuel, _cap, fuel_laps, compound, age = self._status
+            fuel, _cap, fuel_laps, compound, age, ers_j, ers_lap_j, fia_flag = self._status
+            if frame.flag is None:
+                frame.flag = FIA_FLAGS.get(fia_flag)
             frame.fuel_l = fuel
             frame.fuel_laps = fuel_laps if fuel_laps > 0 else None
             frame.tyre_compound = TYRE_COMPOUNDS.get(compound, f"id={compound}")
             frame.tyre_age_laps = age
+            frame.ers_store_j = ers_j
+            frame.ers_deployed_lap_j = ers_lap_j
 
         return [frame]
