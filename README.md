@@ -18,10 +18,24 @@ telemetry/
   sectors.py     linie sektorow i liczenie czasow sektorow
   acc.py         adapter ACC (UDP Broadcasting, port 9000, tylko PC)
   receiver.py    program uruchamiajacy odbiornik
+  race_analysis.py  analiza wyscigu: stinty, degradacja, paliwo, ERS, V-max
+  section_delta.py  delta czasu co 50 m toru wzgledem najlepszego okrazenia
+  live_delta.py  ta sama delta na zywo, ze strumienia UDP
+  lap_filters.py flagi (zolta, SC, VSC) i filtr korka
+  roles.py       cztery role zespolu: uwagi z liczbami i priorytetem
 tests/
-  test_adapters.py  F1 24 i ACC: prawdziwe pakiety bajt po bajcie
-  test_gt7.py       GT7: pakiet zaszyfrowany tak jak gra, potem odczyt
-  test_sectors.py   sektory: przypadek F1 24 i przypadek GT7 (linie 2D)
+  test_adapters.py    F1 24 i ACC: prawdziwe pakiety bajt po bajcie
+  test_gt7.py         GT7: pakiet zaszyfrowany tak jak gra, potem odczyt
+  test_sectors.py     sektory: przypadek F1 24 i przypadek GT7 (linie 2D)
+  test_monza_2026.py  dane z Monzy (1:25,000, sektory, paliwo, ERS) na parserze
+  test_race_analysis.py  analiza wyscigu: stinty, degradacja, paliwo, JSON
+  test_roles.py       role zespolu: liczby, priorytety, wyscig bez zjazdow
+  test_section_delta.py  delta po odcinkach: interpolacja, strefa zwolnienia
+  test_conditions.py  deszcz/sucho, regresja z paliwem, okno zjazdu
+  test_live_delta.py  delta na zywo: strata, zysk, nowy wzorzec, sektory
+  test_flags.py       flagi z gry, korek, --keep-traffic
+  fixtures/monza_53_laps.csv  wyscig z Monzy w formacie CSV z Recorder
+  fixtures/monza_mixed.csv    22 okrazenia: sucho, deszcz i probki co 300 m
 docs/
   zrodla-danych.md  co realnie wysyla kazda gra, z offsetami i zrodlami
   gt7.md            GT7 krok po kroku: IP konsoli, heartbeat, sektory, diagnostyka
@@ -85,16 +99,128 @@ f1_24,1797221474.11,192.168.1.30,12.5,287,0.85,0,-0.12,6,11400,4,12,1234.5,,,612
 
 Kolumny pos_x, pos_y, pos_z sa wypelniane tylko przez GT7.
 
+## Analiza wyscigu
+
+Po wyscigu podaj plik z `data/` (CSV albo JSONL) do analizy. Dostajesz raport
+w terminalu: stinty, srednie i najlepsze czasy, degradacje, paliwo, ERS, V-max.
+
+```bash
+python -m telemetry.race_analysis data/f1_24_20261214_201500.csv
+python -m telemetry.race_analysis data/f1_24_20261214_201500.jsonl --json raport.json
+```
+
+Przyklad na prawdziwych danych z Monzy (wyscig 53 okrazen):
+
+```bash
+python -m telemetry.race_analysis tests/fixtures/monza_53_laps.csv
+```
+
+Raport tekstowy zawiera: najlepsze okrazenie, srednia i mediane czystych
+okrazen, sume czasow, V-max, paliwo (start, koniec, L/okr., zapas) i ERS.
+`--json` zapisuje to samo jako JSON (z lista okrazen).
+
+Raport ma tez sekcje "Odcinki": strata czasu co 50 m toru wzgledem najlepszego
+okrazenia, z numerem okrazenia i suma na sektor. Odcinki licza sie tylko dla
+probek z dystansem (20 Hz = 5-15 probek na odcinek) i tylko miedzy okrazeniami
+w tych samych warunkach. Plik bez dystansu dostaje zdanie, czego brakuje.
+
+Deszcz i sucho ida osobno: tempo, degradacja i okno zjazdu licza sie na
+odcinku jednej pogody. Gdy stint miesza warunki, raport mowi o tym wprost
+(okno liczone tylko z odcinka suchego).
+
+Co to jest stint: okrazenia miedzy dwoma zjazdami do boxow. Zjazd rozpoznajemy
+po nowym komplecie opon (wiek spada), innej mieszance albo tankowaniu. Okrazenie
+zjazdowe i wyjazdowe nie wchodzi do sredniej i do degradacji.
+
+Degradacja: regresja liniowa czasu okrazenia do wieku opony, w ms na okrazenie.
+
+## Na zywo
+
+Delta wzgledem najlepszego okrazenia w trakcie jazdy. Wzorcem jest pierwsze
+okrazenie, a kazde szybsze samo go zastępuje.
+
+Co zrobic, zeby podlaczyc PS4:
+
+1. W grze: **Settings -> Telemetry Settings**: UDP Telemetry **On**,
+   UDP IP Address = IP Twojego komputera (np. 192.168.1.20), UDP Port **20777**,
+   UDP Send Rate **20 Hz**, UDP Format **2024**.
+2. Komputer i konsola w tej samej sieci. Na komputerze:
+
+```bash
+python -m telemetry.receiver --game f1 --live-delta
+```
+
+3. Wjedz na tor i jedz przez okrazenie. Program wypisze co 50 m jedna linie:
+
+```
+[f1] delta na zywo: wzorcem jest pierwsze okrazenie, potem kazde szybsze
+[delta] Brak wzorca: to okrazenie zostanie wzorcem. Krok 50 m.
+[delta] -0.113 s @ 1900 m
+[delta] -0.205 s @ 1950 m
+[delta] +0.041 s @ 2100 m
+[delta] Sektor 1: -0.320 s
+[delta] Nowy wzorzec: 1:26.120 (bylo 1:27.480, -1.360 s)
+```
+
+Ujemna liczba znaczy strata, dodatnia zysk. Na koncu okrazenia dochodzi
+podsumowanie po sektorach i komunikat o nowym wzorcu.
+
+Bez `--live-delta` odbiornik dziala jak wczesniej: zapisuje CSV i JSONL.
+Ten sam modul da sie uzyc w kodzie:
+
+```python
+from telemetry.live_delta import LiveDelta
+
+live = LiveDelta()
+for frame in frames:            # ramki z odbiornika
+    for message in live.feed(frame):
+        print(message.text)
+```
+
+## Role zespolu
+
+Raport konczy sie sekcja "Zespol": cztery role czytaja te sama analize i mowia
+po swojemu. Kazda uwaga ma priorytet (wysokie / srednie / niskie) i liczbe.
+
+```bash
+python3 -m telemetry.race_analysis tests/fixtures/monza_53_laps.csv
+python3 -m telemetry.race_analysis data/f1_24_20261214_201500.csv --no-roles
+python3 -m telemetry.race_analysis data/f1_24_20261214_201500.csv --json raport.json
+```
+
+| Rola | Co mowi |
+|---|---|
+| Inzynier wyscigowy | stinty, degradacja, paliwo, ERS, V-max |
+| Coach | ktory sektor traci, ktore okrazenia odstawaja, spadek po zjezdzie |
+| Pit team | koszt zjazdu, granica oplacalnosci (okno), za wczesnie / za pozno |
+| Setup | kierunki zmian (docisk, poslizg, sektor) - tylko do recznego wpisania |
+
+Sekcja jest domyslna; `--no-roles` ja wylacza. `--json` ma ten sam material
+w kluczu `roles`.
+
+Kazda rola to funkcja w `telemetry/roles.py`: dostaje dict z analizy i zwraca
+liste uwag. Mozna jej uzyc bez CLI:
+
+```python
+from telemetry.race_analysis import analyse, read_frames
+from telemetry.roles import pit_team
+
+dane = analyse(read_frames("data/f1_24_20261214_201500.csv")).to_dict()
+for uwaga in pit_team(dane):
+    print(uwaga)
+```
+
 ## Testy
 
 ```bash
 python -m unittest discover -s tests -t . -v
 ```
 
-37 testow. Buduja prawdziwe pakiety: F1 24 (1352/1285/1239/753 B), ACC
+132 testy. Buduja prawdziwe pakiety: F1 24 (1352/1285/1239/753 B), ACC
 (rejestracja + REALTIME_CAR_UPDATE) i GT7 (296/316 B, zaszyfrowane Salsa20 tak
-jak gra). Szyfr jest sprawdzony wektorem referencyjnym Salsa20. Nie potrzeba
-gry ani sieci.
+jak gra). Szyfr jest sprawdzony wektorem referencyjnym Salsa20. Analiza wyscigu
+jest sprawdzona na fixture z Monzy (53 okrazenia, 3 stinty, paliwo 94,9 -> 2,8 L).
+Nie potrzeba gry ani sieci.
 
 ## Sektory
 
@@ -134,8 +260,9 @@ ze logika jest dobra (tests/test_sectors.py).
    w GT7.
 3. **F1 24: wiecej danych** - Car Damage (10) dla zuzycia opon, Session History
    (11) dla historii okrazen.
-4. **Warstwa analizy** - okrazenie referencyjne, delta na odcinku, wykrywanie
-   blokad i uslizgu. Wejscie: CSV z data/.
+4. **Warstwa analizy** - jest analiza wyscigu (`telemetry/race_analysis.py`).
+   Nastepne: okrazenie referencyjne, delta na odcinku, wykrywanie blokad
+   i uslizgu (potrzeba wiecej pol z pakietu).
 5. **Role zespolu na zywych danych** - kazda rola z AGENTS.md dostaje
    podsumowanie z pliku i odpowiada w swoim formacie.
 6. **Dopiero potem** UI, baza i modele.
