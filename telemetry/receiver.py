@@ -22,6 +22,7 @@ from pathlib import Path
 
 from .acc import AccAdapter, build_registration
 from .f1_24 import F1UdpAdapter
+from .live_delta import LiveDelta
 from .gt7 import RECEIVE_PORT as GT7_RECEIVE_PORT
 from .gt7 import SEND_PORT as GT7_SEND_PORT
 from .gt7 import GT7Adapter
@@ -81,6 +82,10 @@ def run_f1(args) -> None:
     adapter = F1UdpAdapter()
     recorder = _open_recorder(args, "f1_24")
     reporter = Reporter("f1")
+    live = LiveDelta() if args.live_delta else None
+    if live is not None:
+        print("[f1] delta na zywo: wzorcem jest pierwsze okrazenie, potem "
+              "kazde szybsze", flush=True)
     start = time.time()
     try:
         while not args.seconds or time.time() - start < args.seconds:
@@ -91,6 +96,9 @@ def run_f1(args) -> None:
                 continue
             for frame in adapter.feed(data, addr[0]):
                 recorder.write(frame)
+                if live is not None:
+                    for message in live.feed(frame):
+                        print(f"[delta] {message.text}", flush=True)
             reporter.tick(adapter, recorder)
     except KeyboardInterrupt:
         pass
@@ -270,6 +278,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default="data", help="katalog na CSV i JSONL")
     p.add_argument("--echo", action="store_true",
                    help="wypisuj kazda ramke (domyslnie tylko raz na sekunde)")
+    p.add_argument("--live-delta", action="store_true",
+                   help="(F1 24) delta na zywo co 50 m wzgledem najlepszego okrazenia")
     p.add_argument("--seconds", type=float, default=0,
                    help="zatrzymaj po N sekundach (0 = bez konca)")
     return p
