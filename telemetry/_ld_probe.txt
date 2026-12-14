@@ -1,0 +1,2 @@
+                    f"{delta / 1000:+.3f} s @ {distance_m:.0f} m",
+                    delta_ms=delta, distance_m=float(distance_m), sector=sector))
