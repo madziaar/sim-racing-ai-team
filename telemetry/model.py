@@ -54,6 +54,10 @@ class TelemetryFrame:
 
     fuel_l: float | None = None
     fuel_laps: float | None = None
+    ers_store_j: float | None = None        # energia w magazynie ERS, dzule (F1 24)
+    ers_deployed_lap_j: float | None = None # ERS uzyty na tym okrazeniu, dzule
+    rain_intensity: float | None = None  # 0 = sucho, 1 = ulewa (0.5 = lekki deszcz)
+    flag: str | None = None             # yellow / sc / vsc / green / blue / red / none
     air_temp_c: float | None = None
     track_temp_c: float | None = None
 
@@ -153,4 +157,5 @@ def summarize(frame: TelemetryFrame) -> str:
         f"gaz {num(frame.throttle, digits=2)} ham {num(frame.brake, digits=2)} "
         f"okr. {num(frame.lap_number)} sektor {num(frame.sector)} "
         f"czas {num(frame.current_lap_ms, 'ms')} paliwo {num(frame.fuel_l, 'L', 1)}"
+        + (f" ERS {frame.ers_store_j / 1000:.0f}kJ" if frame.ers_store_j is not None else "")
     )
