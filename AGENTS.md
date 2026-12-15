@@ -23,7 +23,8 @@ Skrót danych: `speed_kmh`, `throttle`, `brake`, `steer`, `gear`, `rpm`,
 `position`, `lap_number`, `lap_distance_m`, `track_position_pct`,
 `current_lap_ms`, `last_lap_ms`, `best_lap_ms`, `sector`, `sector1_ms`,
 `sector2_ms`, `sector3_ms`, `tyre_temp_c` (FL, FR, RL, RR), `tyre_compound`,
-`tyre_age_laps`, `fuel_l`, `fuel_laps`, `air_temp_c`, `track_temp_c`.
+`tyre_age_laps`, `fuel_l`, `fuel_laps`, `ers_store_j`, `ers_deployed_lap_j`,
+`air_temp_c`, `track_temp_c`. Gotowy raport z wyscigu: `telemetry/race_analysis.py`.
 
 ---
 
