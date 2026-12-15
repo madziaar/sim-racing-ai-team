@@ -105,10 +105,37 @@ Sektor 3 nie ma wlasnego pola — liczymy `czas okrazenia - s1 - s2`.
 | 17 | u16 | max RPM |
 | 25 | u8 | mieszanka rzeczywista (16-20 = C5..C1, 7 = Inter, 8 = Wet) |
 | 27 | u8 | wiek opon w okrazeniach |
+| 28 | i8 | `m_vehicleFiaFlags`: -1 brak danych, 0 brak, 1 zielona, 2 niebieska, 3 zolta, 4 czerwona |
+| 37 | f32 | `m_ersStoreEnergy` — energia w magazynie ERS, dzule |
+| 46 | f32 | `m_ersDeployedThisLap` — ERS uzyty na tym okrazeniu, dzule |
+
+ERS jest tylko w F1 24. Z tego pola liczymy `ers_store_j` i
+`ers_deployed_lap_j` w modelu. Przyklad z Monzy: 1 372 000 J (1372 kJ) na
+najlepszym okrazeniu.
 
 **Session (1), 753 B:** bajt 29 = pogoda, 30 = temperatura toru °C,
 31 = temperatura powietrza °C, 32 = liczba okrazen, 33 = dlugosc toru (u16, m),
 35 = typ sesji, 36 = ID toru.
+
+Flagi bezpieczenstwa sa w dwoch miejscach:
+
+| Offset | Typ | Pole |
+|---|---|---|
+| 47 | u8 | `m_numMarshalZones` (ile stref, max 21) |
+| 48 | 21 x 5 B | `m_marshalZones`: `f32 m_zoneStart`, `i8 m_zoneFlag` (0 brak, 1 zolta, 2 niebieska, 3 czerwona) |
+| 153 | u8 | `m_safetyCarStatus`: 0 brak, 1 SC, 2 VSC, 3 okrazenie formujace |
+
+Adapter F1 24 czyta `m_safetyCarStatus` (offset 153) i `m_vehicleFiaFlags`
+(offset 28 pakietu Car Status). Safety car ma pierwszeństwo: pole `flag`
+w modelu dostaje `sc` albo `vsc`, a bez safety caru wartosc z flagi auta
+(`yellow`, `red`, `blue`, `green`, `none`). Strefy marhalow nie sa czytane,
+bo flaga auta jest dokladniejsza: pokazuje zagrozenie tam, gdzie jedziesz.
+
+`m_weather` (bajt 29) to enum gry: 0 clear, 1 light cloud, 2 overcast,
+3 light rain, 4 heavy rain, 5 storm. Gra nie podaje ciaglej intensywnosci
+deszczu, dlatego nasze pole `rain_intensity` (0..1) to nasze odwzorowanie tego
+enuma: 0.0 dla 0-2, 0.5 dla 3, 1.0 dla 4-5. Podzial na sucho i deszcz korzysta
+z tej liczby.
 
 **Car Setups (5), 1133 B** — do generatora setupów: skrzydla, zbieznosc,
 sprężyny, amortyzatory, wysokosc, cisnienia, balast, paliwo. To jest *odczyt*
@@ -317,6 +344,14 @@ Zrodla: [GT7 Datalogger — opis przechwytywania i odszyfrowania](https://docs.g
 [opis "co jest, a czego nie ma"](https://www.smoothoperator.tech/en/blog/gt7-telemetry).
 
 ---
+
+## 3a. Co robi z tym zespol
+
+- `telemetry/section_delta.py` liczy strate co 50 m wzgledem najlepszego
+  okrazenia (po wyscigu, z pliku).
+- `telemetry/live_delta.py` robi to samo na zywo, ze strumienia UDP.
+- `telemetry/lap_filters.py` wycina ze statystyki okrazenia z zolta flaga,
+  safety carem i korkiem.
 
 ## 4. Co z tego wynika dla szesciu rol
 
